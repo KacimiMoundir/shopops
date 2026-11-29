@@ -39,10 +39,16 @@ resource "aws_eks_cluster" "shopops" {
   role_arn = data.aws_iam_role.lab_role.arn
   version  = "1.35"
 
+  access_config {
+    authentication_mode = "API_AND_CONFIG_MAP"
+  }
+
   vpc_config {
     subnet_ids             = aws_subnet.public[*].id
     endpoint_public_access = true
   }
+
+  depends_on = [aws_route_table_association.public]
 }
 
 resource "aws_eks_node_group" "workers" {
@@ -58,4 +64,22 @@ resource "aws_eks_node_group" "workers" {
     max_size     = 3
     min_size     = 1
   }
+}
+
+resource "aws_eks_access_entry" "jenkins" {
+  cluster_name  = aws_eks_cluster.shopops.name
+  principal_arn = data.aws_iam_role.lab_role.arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "jenkins_admin" {
+  cluster_name  = aws_eks_cluster.shopops.name
+  principal_arn = data.aws_iam_role.lab_role.arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.jenkins]
 }

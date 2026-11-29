@@ -18,7 +18,7 @@ resource "aws_security_group" "jenkins" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["105.110.248.16/32"]
+    cidr_blocks = ["105.106.242.81/32"]
   }
 
   ingress {
@@ -26,7 +26,7 @@ resource "aws_security_group" "jenkins" {
     from_port   = 8080
     to_port     = 8080
     protocol    = "tcp"
-    cidr_blocks = ["105.110.248.16/32"]
+    cidr_blocks = ["105.106.242.81/32"]
   }
 
   egress {
@@ -52,9 +52,11 @@ resource "aws_instance" "jenkins" {
     volume_type = "gp3"
   }
 
-  user_data = <<-EOF
+    user_data = <<-EOF
     #!/bin/bash
     set -eux
+    fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+    echo '/swapfile swap swap defaults 0 0' >> /etc/fstab
     dnf update -y
     dnf install -y docker java-21-amazon-corretto-headless git
     systemctl enable --now docker
@@ -66,6 +68,11 @@ resource "aws_instance" "jenkins" {
     dnf install -y jenkins
     alternatives --set java /usr/lib/jvm/java-21-amazon-corretto.x86_64/bin/java
     usermod -aG docker jenkins
+
+    # Trivy cache paths (Learner Lab: /tmp is too small for the Java DB)
+    mkdir -p /var/lib/jenkins/trivy-tmp /var/lib/jenkins/trivy-cache
+    chown -R jenkins:jenkins /var/lib/jenkins/trivy-tmp /var/lib/jenkins/trivy-cache
+
     systemctl enable --now jenkins
 
     # kubectl (matches EKS 1.35)
