@@ -1,0 +1,14 @@
+prometheus:
+  prometheusSpec:
+    storageSpec: {}
+    # Keep the default 2d retention; this is ephemeral in the lab
+    retention: 2d
+
+grafana:
+  persistence:
+    enabled: false
+  adminPassword: "change-me-lab-only"
+
+alertmanager:
+  alertmanagerSpec:
+    storage: {}

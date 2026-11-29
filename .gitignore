@@ -6,6 +6,7 @@ tfplan
 *.lock.hcl
 *.log
 *.pem
+*.tgz
 .vscode
 reports
 env
