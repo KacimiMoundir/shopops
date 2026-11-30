@@ -7,6 +7,13 @@ data "aws_iam_role" "lab_role" {
   name = "LabRole"
 }
 
+data "aws_caller_identity" "current" {}
+
+locals {
+  # Session role of whoever runs terraform (works in any Learner Lab account)
+  laptop_role_arn = "arn:aws:iam::${data.aws_caller_identity.current.account_id}:role/voclabs"
+}
+
 resource "aws_ecr_repository" "ui" {
   name         = "retail-ui"
   force_delete = true
@@ -82,4 +89,23 @@ resource "aws_eks_access_policy_association" "jenkins_admin" {
   }
 
   depends_on = [aws_eks_access_entry.jenkins]
+}
+
+# Laptop access: lets kubectl on the machine running terraform manage the cluster
+resource "aws_eks_access_entry" "laptop" {
+  cluster_name  = aws_eks_cluster.shopops.name
+  principal_arn = local.laptop_role_arn
+  type          = "STANDARD"
+}
+
+resource "aws_eks_access_policy_association" "laptop_admin" {
+  cluster_name  = aws_eks_cluster.shopops.name
+  principal_arn = local.laptop_role_arn
+  policy_arn    = "arn:aws:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+
+  access_scope {
+    type = "cluster"
+  }
+
+  depends_on = [aws_eks_access_entry.laptop]
 }
