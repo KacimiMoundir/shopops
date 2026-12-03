@@ -8,9 +8,31 @@ data "aws_iam_instance_profile" "lab" {
   name = "LabInstanceProfile"
 }
 
+# Your current public IP. Update this and run terraform apply when SSH or the Jenkins UI stops responding.
+locals {
+  my_ip_cidr = "105.106.103.23/32"
+}
+
+# GitHub's published webhook source ranges (IPv4 only), read at plan time so they stay current.
+# Requires the "http" provider in the terraform block (backend.tf).
+data "http" "github_meta" {
+  url = "https://api.github.com/meta"
+  request_headers = {
+    Accept     = "application/vnd.github+json"
+    User-Agent = "shopops-terraform"
+  }
+}
+
+locals {
+  github_hook_cidrs = [
+    for c in jsondecode(data.http.github_meta.response_body).hooks : c
+    if !strcontains(c, ":")
+  ]
+}
+
 resource "aws_security_group" "jenkins" {
   name        = "shopops-jenkins-sg"
-  description = "Jenkins: SSH and UI from my IP only"
+  description = "Jenkins: no SSH or UI from the internet; webhook from GitHub only"
   vpc_id      = aws_vpc.main.id
 
   ingress {
@@ -18,7 +40,7 @@ resource "aws_security_group" "jenkins" {
     from_port   = 22
     to_port     = 22
     protocol    = "tcp"
-    cidr_blocks = ["105.106.242.81/32"]
+    cidr_blocks = [local.my_ip_cidr]
   }
 
   ingress {
@@ -26,7 +48,18 @@ resource "aws_security_group" "jenkins" {
     from_port   = 8080
     to_port     = 8080
     protocol    = "tcp"
-    cidr_blocks = ["105.106.242.81/32"]
+    cidr_blocks = [local.my_ip_cidr]
+  }
+
+  # GitHub webhook deliveries to /github-webhook/ on port 8080.
+  # Security groups cannot filter by URL path, so GitHub's ranges can reach the Jenkins listener on 8080
+  # (still behind Jenkins login).
+  ingress {
+    description = "Jenkins webhook from GitHub"
+    from_port   = 8080
+    to_port     = 8080
+    protocol    = "tcp"
+    cidr_blocks = local.github_hook_cidrs
   }
 
   egress {
