@@ -14,7 +14,7 @@ Runs in the AWS Academy Learner Lab (us-east-1). The application is the AWS Cont
 | Access | EKS `API_AND_CONFIG_MAP` mode, access entries for `LabRole` (Jenkins) and the operator session role, both `AmazonEKSClusterAdminPolicy` | `terraform/main.tf` |
 | Application | Retail store: `ui`, `catalog`, `carts`, `orders`, `checkout` in namespace `retail`, plus in-cluster MySQL, PostgreSQL, RabbitMQ, Redis and a DynamoDB emulator | upstream `kubernetes.yaml` |
 | Data | DynamoDB `shopops-carts`, `shopops-incidents`; ECR repo `retail-ui`; state bucket and lock table | Terraform / CLI bootstrap |
-| CI/CD | Jenkins on EC2 (t3.medium, Amazon Linux 2023, Java 21, Docker, kubectl 1.35, Trivy, latest release at install time). Pipeline: Build, Trivy scan, ECR push, `kubectl set image`, rollout status | `terraform/jenkins.tf`, `Jenkinsfile` |
+| CI/CD | Jenkins on EC2 (t3.medium, Amazon Linux 2023, Java 21, Docker, kubectl 1.35, Trivy 0.76). Pipeline: Build, Trivy scan, ECR push, `kubectl set image`, rollout status | `terraform/jenkins.tf`, `Jenkinsfile` |
 | Monitoring | kube-prometheus-stack in namespace `monitoring` (Prometheus, Alertmanager, Grafana, node exporters). Dashboard export and a tested `KubePodCrashLooping` alert | `monitoring-values.yaml`, `monitoring/` |
 | Serverless | CloudWatch alarm on average node CPU (above 75%) -> SNS -> Python Lambda -> DynamoDB `shopops-incidents` row + JSON report in S3 | `terraform/serverless.tf`, `terraform/lambda/handler.py` |
 
@@ -68,7 +68,7 @@ Keep `*.pem` out of Git (already in `.gitignore`).
 ```bash
 curl -s https://checkip.amazonaws.com
 ```
-Put that address in `my_ip_cidr` in `terraform/jenkins.tf` (`/32`), then save the file. Home IPs change, so repeat this whenever SSH or the Jenkins UI times out. The GitHub webhook rule does not depend on your IP. Note: Later during step 6, if SSH or Jenkins UI times out, your IP may have changed. Update `my_ip_cidr` and re-apply Terraform by using `terraform apply` in the `terraform` folder.
+Put that address in `my_ip_cidr` in `terraform/jenkins.tf` (`/32`), then run `terraform apply`. Home IPs change, so repeat this whenever SSH or the Jenkins UI times out. The GitHub webhook rule does not depend on your IP.
 
 **Step 4: provision**
 ```bash
@@ -95,7 +95,7 @@ sudo cat /var/lib/jenkins/secrets/initialAdminPassword
 ```
 Open `http://<jenkins_ip>:8080`, unlock, install suggested plugins, create an admin user.
 Manual settings that are not in Terraform:
-- New Item > `shopops` > Pipeline > Pipeline script from SCM > Git, your fork URL, branch `*/main`, script path `Jenkinsfile`.
+- New Item > `shopops` > Pipeline > Under Triggers, check "GitHub hook trigger for GITScm polling" > Pipeline script from SCM > Git, your fork URL, branch `*/main`, script path `Jenkinsfile`.
 
 Note: any pipeline build you run will fail before running step 7, because the `retail` namespace does not exist yet. The build stage will succeed, but the deploy stage will fail with `namespace "retail" not found`. Step 7 creates the namespace and deploys the app.
 
@@ -106,7 +106,7 @@ Terraform already allows GitHub's webhook ranges on port 8080. Then:
 3. Content type: `application/json`. Secret: leave empty.
 4. Events: "Just the push event". Active: checked. Save.
 5. Open the webhook, then Recent Deliveries. A green response code means Jenkins received it.
-6. In the Jenkins job, Build Triggers: check "GitHub hook trigger for GITScm polling".
+6. In the Jenkins job, Build Triggers: make sure "GitHub hook trigger for GITScm polling" is selected.
 7. Push a small commit. A build should start without Build Now.
 
 If the delivery times out, check that the Jenkins security group has port 8080 open to GitHub's ranges and that `<jenkins_ip>` is the current instance IP. If it returns 404, check the `/github-webhook/` path and that the GitHub plugin is installed.
@@ -141,16 +141,16 @@ Fallback, if the chart cannot be fetched from the repo (for example on a network
 helm pull prometheus-community/kube-prometheus-stack --version 94.2.2 --destination .
 helm install monitoring ./kube-prometheus-stack-94.2.2.tgz -n monitoring --create-namespace -f monitoring-values.yaml
 ```
-**Step 8b: Open Grafana** (port-forward fails in this lab because it goes through the kubelet, so use a temporary LoadBalancer):
+**Open Grafana** (port-forward fails in this lab because it goes through the kubelet, so use a temporary LoadBalancer):
 ```bash
 # 1. Get the admin password
 kubectl --namespace monitoring get secrets monitoring-grafana -o jsonpath="{.data.admin-password}" | base64 -d ; echo
- 
+
 # 2. Expose Grafana (wait 1 to 3 minutes for EXTERNAL-IP, then press Ctrl+C)
 kubectl patch svc monitoring-grafana -n monitoring -p '{"spec":{"type":"LoadBalancer"}}'
 kubectl get svc monitoring-grafana -n monitoring -w
 ```
-Open `http://<EXTERNAL-IP>` in a browser and log in as `admin` with the admin password from the previous command. Check the alert under Alerting > Alert rules (`KubePodCrashLooping`). It shows `Normal` until a pod crash-loops, so trigger it with a pod that exits on purpose:
+Open `http://<EXTERNAL-IP>` in a browser and log in as `admin` with the password from step 1. Check the alert under Alerting > Alert rules (`KubePodCrashLooping`). It shows `Normal` until a pod crash-loops, so trigger it with a pod that exits on purpose:
 ```bash
 kubectl run crashloop-test -n retail --image=busybox:1.36 --restart=Always -- sh -c "exit 1"
 kubectl get pod crashloop-test -n retail -w
@@ -159,7 +159,7 @@ Wait until `RESTARTS` climbs a few times (back-off slows restarts, so this can t
 ```bash
 kubectl delete pod crashloop-test -n retail
 ```
- 
+
 When you're done, switch it back to `ClusterIP`:
 ```bash
 kubectl patch svc monitoring-grafana -n monitoring -p '{"spec":{"type":"ClusterIP"}}'
@@ -174,22 +174,23 @@ Update `INCIDENTS_BUCKET` in `serverless.tf` to match. Test by forcing the alarm
 ```bash
 aws cloudwatch set-alarm-state --alarm-name shopops-node-cpu-high --state-value ALARM --state-reason "Manual test"
 ```
+
 **Verify the chain** (CloudWatch alarm > SNS > Lambda > DynamoDB and S3):
 ```bash
 # 1. Alarm history: the forced ALARM state should be listed
 aws cloudwatch describe-alarm-history --alarm-name shopops-node-cpu-high --history-item-type StateUpdate --max-records 3 --query "AlarmHistoryItems[].[Timestamp,HistorySummary]" --output table
- 
+
 # 2. Lambda logs: an invocation from the last 15 minutes (MSYS_NO_PATHCONV stops Git Bash rewriting the path)
 MSYS_NO_PATHCONV=1 aws logs tail /aws/lambda/shopops-incident-handler --since 15m
- 
+
 # 3. DynamoDB: one row with state ALARM
 aws dynamodb scan --table-name shopops-incidents --query "Items[].[id.S,state.S,alarm.S]" --output table
- 
+
 # 4. S3: one JSON report per invocation
 aws s3 ls s3://shopops-incidents-<your-name>-<year>/incidents/
 ```
 Expect one invocation, one DynamoDB row and one S3 report, all for the forced `ALARM`. The alarm also returns to `OK` on its own, but the Terraform only notifies SNS on `alarm_actions`, so the return to `OK` does not invoke the Lambda. If the Lambda log shows an error, fix that before looking at the tables.
- 
+
 **Step 9b: autoscaling and rolling update / rollback (Step 7 of the brief)**
 Configure the HPA (2 to 5 replicas, 50% CPU) on `ui`:
 ```bash
@@ -201,7 +202,7 @@ kubectl get hpa ui -n retail
 kubectl describe hpa ui -n retail
 ```
 `TARGETS` should show a CPU percentage. In this lab it stays `<unknown>` because metrics-server cannot reach the kubelets (limitation L10), so the HPA is configured but its scaling is not verified. The load test is skipped for the same reason (L11).
- 
+
 Rolling update, then rollback. Use the public upstream image tag for the update, then undo back to the pipeline image:
 ```bash
 # Switch the ui container to the upstream 1.6.2 image (creates a new revision, replaces pods gradually)
@@ -216,8 +217,7 @@ kubectl rollout status deployment/ui -n retail
 kubectl get deployment ui -n retail -o jsonpath="{.spec.template.spec.containers[0].image}"; echo
 ```
 The last command should print the ECR image from the pipeline again, which shows the rollback worked. Open the storefront after each step to confirm the app still responds.
- 
- 
+
 **Step 10: teardown (every session, to stop charges)**
 Run the script from the repo root. It removes the Kubernetes resources, empties and deletes the incident bucket, runs `terraform destroy`, then lists anything still running:
 ```bash
@@ -232,6 +232,22 @@ cd terraform && terraform destroy -auto-approve
 aws s3 rm s3://<incident-bucket> --recursive && aws s3api delete-bucket --bucket <incident-bucket>
 ```
 Check with `aws eks list-clusters`, `aws ec2 describe-instances` and `aws elbv2 describe-load-balancers` that nothing remains. The state bucket and lock table are kept on purpose.
+
+## 4.1 Monitoring comparison: Prometheus vs CloudWatch
+
+The project uses both. Each covers a different layer, so the comparison shows why.
+
+| Aspect | Prometheus + Grafana (in cluster) | CloudWatch (AWS managed) |
+|---|---|---|
+| Source of data | Scrapes pod, container and node metrics (kube-state-metrics, node-exporter) | Hypervisor metrics for each EC2 instance (`AWS/EC2`, `CPUUtilization`) |
+| Detail | Per pod, container and namespace, e.g. restart counts for `KubePodCrashLooping` | Per instance only; no pod or container view |
+| Default resolution | Scrape interval set by the chart (about 30 s) | 5 minutes for EC2 basic monitoring |
+| Alerting | PrometheusRule and Alertmanager | Alarm, which can publish to SNS and invoke Lambda directly |
+| Retention | Set in `monitoring-values.yaml` (2 days here); emptyDir, so lost on pod restart | Up to 15 months, aggregated over time; managed by AWS |
+| Cost | Runs on the cluster nodes, so it uses node CPU and memory | Billed per alarm and per metric, with no extra nodes |
+| Used for | `KubePodCrashLooping` alert and the Grafana dashboard | Node CPU alarm that starts the incident chain (SNS, Lambda, DynamoDB, S3) |
+
+In this project, CloudWatch sees the nodes from outside, and Prometheus sees the workloads from inside. The node CPU alarm cannot tell which pod is busy, and Prometheus cannot be the trigger for the managed Lambda chain without extra wiring. For a production setup, you would keep Prometheus for pod-level alerts and use CloudWatch for node-level and AWS service alerts.
 
 ## 5. Learner Lab deviations and limitations
 
@@ -253,6 +269,7 @@ These are deliberate or forced changes from the project specification. Each is a
 | L12 | Images from the ECR build | Rollout test used upstream public image tags | `retail-ui` was emptied by the stack teardown, so no image was available in ECR. The build path was verified in Step 4. |
 | L13 | Module-based Helm install | Normal repo install; local tarball kept as fallback | GitHub release downloads timed out on one home network. Not a project requirement; the repo install works on other networks. |
 | L14 | Access to Jenkins from anywhere | SSH and the Jenkins UI are limited to the operator's IP, set in `my_ip_cidr` | Home IPs change, so this is updated by hand and re-applied. Session Manager was tested but not used, since the setup was simpler with IP rules. |
+| L15 | Liveness and readiness probes for the five services | Readiness probes are configured for all five services; liveness probes are not | The upstream manifest doesn't include liveness probes because the sample app's authors chose readiness-only. Readiness probes decide whether a pod receives traffic. Liveness probes restart a pod that stops responding. For a demo, readiness is enough to show the app is healthy, so they left liveness out. |
 
 ## 6. Security notes
 
@@ -269,6 +286,7 @@ The Learner Lab budget ($50) was tracked with the credit meter. The main costs p
 ## 8. Known gaps (summary)
 
 - No working autoscaling demonstration (L10, L11).
+- No liveness probes; readiness probes only (L15).
 - Trivy does not block (L4).
 - Storage is ephemeral (L1).
 - Cart does not use the real DynamoDB table (L6).
